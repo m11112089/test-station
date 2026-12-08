@@ -16,6 +16,9 @@ from __future__ import annotations
 LOG_SERVICE = "Log"
 """Log node 的固定 service 名稱(README 2.1)。UI 與 launcher 都要用到。"""
 
+MAIN_CONTROL_SERVICE = "Main-Control"
+"""測試計畫 runner 的固定 service 名稱。它印的每一行在 `Main-Control/raw`。"""
+
 STATUS = "status"
 ACTIVITY = "activity"
 STATE = "state"

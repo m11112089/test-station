@@ -37,8 +37,8 @@ CC 0.5 A 兩台電流一致、CV 4 V 時 PFR 進限流 1 A、拉載中換模式�
 
 ## UI / launcher — 待補
 
-- [ ] UI 的 DUT console 分頁:`raw` 窗格與 `send` 送出路徑沒辦法驗,要等 Serial / SSH
-      DUT node。目前只驗過 `activity` 窗格與錯誤顯示(對著 BTM node,它沒有 `send`)。
+- [ ] UI 的 DUT console 分頁對 Serial node(COM9 PetaLinux)在桌面上實際點一次:`raw` 窗格、
+      Enter 送 `sendln`。node 端經 eCAL 已驗過,UI 那一段還沒。
 - [ ] UI 被 `taskkill /F` 或工作管理員硬砍時會留下孤兒 node 佔住 COM。
       正常關閉已處理(反向順序,Log 先收到 `stop`)。若要根治,Windows 上得用 Job Object。
 - [ ] `launch/burn_in_station.yaml` 目前只開了 `log` 與 `btm_4208sd` 兩行,
@@ -46,15 +46,14 @@ CC 0.5 A 兩台電流一致、CV 4 V 時 PFR 進限流 1 A、拉載中換模式�
 
 ## UI 面板 — 待補
 
-- [ ] 「測試計畫」與「Log」分頁按下去只會收到 `ERR`,要等 `Main-Control` 與 `Log` node。
-      面板與命令字串已驗過,缺的是對面。
-- [ ] `Main-Control` 的進度 topic 名稱還沒定案,UI 目前只顯示 service 的回覆。
+- [ ] 「測試計畫」分頁在桌面上實際按一次 Run / Abort(Main-Control 經 eCAL 已驗過 run / status,
+      abort 只在單元測試驗過)。
 - [ ] 實際字體與版面只在離屏渲染下看過(offscreen 平台沒有字型,字會變方框),
       要在桌面上跑 `uv run ui` 確認一次。
 
 ## Log — 待補
 
-- [ ] `console.log` 要等 Serial / SSH DUT node 才會有內容。
+- [ ] `console.log` 對 `Serial/<port>/raw` 實際錄一次(topic 已驗 300 行不掉)。
 - [ ] 長時間 run 的 `uv run visualization` 花多久沒量過。
 - [ ] 報告的 `bands`(區段底色)與 `limits`(水平參考線)目前恆空。
       模板支援,但還沒有東西去填 —— 要標示 power-on 期間之類的再說。
@@ -63,6 +62,6 @@ CC 0.5 A 兩台電流一致、CV 4 V 時 PFR 進限流 1 A、拉載中換模式�
 
 ## 還沒實作的 node
 
-- [ ] **Serial / SSH DUT** + `src/teststation/duts/` 的 DUT profile
-- [ ] **Main-Control** — 測試計畫 runner 與 `teststation.control` client API
-      (README 6 的 abort 只寫了「關閉所有 PFR 輸出」,實作時 PEL 也要 `load_off`)
+- [ ] **SSH DUT** + `src/teststation/duts/` 的 DUT profile(Serial 已有通用 node,profile 的 `parse()` 尚未接上)
+- [ ] Main-Control 被硬砍(UI 被 `taskkill /F`)時,正在跑的計畫子行程會留下來繼續跑。
+      正常關閉已處理(先 abort 等收尾)。根治同樣要 Job Object。

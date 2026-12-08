@@ -39,7 +39,10 @@ def _labels(series: list[Series]) -> list[str]:
     return labels
 
 
-def build_data(series: list[Series], *, title: str, note: str = "") -> dict:
+def build_data(series: list[Series], *, title: str, note: str = "",
+               bands: list[dict] | None = None) -> dict:
+    """bands:`{t0, t1}`(epoch 毫秒,同 sync.to_ms),可再帶 `ok` / `label` / `detail`
+    —— 帶 `ok` 的區段畫成綠(成功)或紅(失敗)底。"""
     start, end = span(series)
     devices = sorted({s.device for s in series})
     return {
@@ -61,7 +64,7 @@ def build_data(series: list[Series], *, title: str, note: str = "") -> dict:
             }
             for label, item in zip(_labels(series), series)
         ],
-        "bands": [],
+        "bands": list(bands or []),
         "limits": [],
         "note": note,
     }

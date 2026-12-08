@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from ..core.topics import LOG_SERVICE, channel_of, is_common, node_of
+from ..core.topics import LOG_SERVICE, MAIN_CONTROL_SERVICE, channel_of, is_common, node_of
 from .bridge import Station
 
 STATUS_COLORS = {
@@ -274,7 +274,7 @@ class ConsolePanel(QWidget):
         self._activity = QPlainTextEdit(readOnly=True)
         self._activity.setFont(MONO)
         self._entry = QLineEdit()
-        self._entry.setPlaceholderText("輸入後 Enter 送給 DUT(send <text>)")
+        self._entry.setPlaceholderText("輸入後 Enter 送一行給 DUT(sendln <text>;\\r \\n \\xHH 可用)")
         self._entry.setFont(MONO)
         self._entry.returnPressed.connect(self._send)
 
@@ -311,7 +311,7 @@ class ConsolePanel(QWidget):
         )
 
     def _on_reply(self, _node: str, line: str, reply: str) -> None:
-        if line.startswith("send ") and reply.startswith("ERR"):
+        if line.startswith(("send ", "sendln ")) and reply.startswith("ERR"):
             self._dut.appendPlainText(reply)
 
     def _send(self) -> None:
@@ -319,7 +319,8 @@ class ConsolePanel(QWidget):
         if not text or not self._node:
             return
         self._dut.appendPlainText(f"[TX] > {text}")
-        self._station.call(self._node, f"send {text}")
+        # Enter = 送一行,跟 TeraTerm 打字一樣;不加換行的要到命令分頁下 `send`。
+        self._station.call(self._node, f"sendln {text}")
         self._entry.clear()
 
 
@@ -328,7 +329,7 @@ class ConsolePanel(QWidget):
 class PlanPanel(QGroupBox):
     """選擇計畫、Run / Abort、進度與輸出。命令送給 `Main-Control`。"""
 
-    SERVICE = "Main-Control"
+    SERVICE = MAIN_CONTROL_SERVICE
 
     def __init__(self, station: Station, plans_dir: Path) -> None:
         super().__init__("測試計畫")
@@ -336,8 +337,10 @@ class PlanPanel(QGroupBox):
         self._plans_dir = plans_dir
 
         self._plans = QComboBox()
+        self._plans.setEditable(True)  # 後面可以接參數:evk_power_cycle.py --cycles 1 --rest 0
         self._output = QPlainTextEdit(readOnly=True)
         self._output.setFont(MONO)
+        self._output.setMaximumBlockCount(20000)  # 跑一整天也不會把記憶體吃光
         run = QPushButton("Run")
         run.clicked.connect(self._run)
         abort = QPushButton("Abort")
@@ -355,6 +358,7 @@ class PlanPanel(QGroupBox):
         layout.addWidget(self._output, 1)
 
         station.reply.connect(self._on_reply)
+        station.plan_line.connect(self._output.appendPlainText)
         self.refresh()
 
     def refresh(self) -> None:
@@ -365,8 +369,8 @@ class PlanPanel(QGroupBox):
             self._plans.addItem("(plans/ 裡沒有計畫)")
 
     def _run(self) -> None:
-        plan = self._plans.currentText()
-        if plan.startswith("("):
+        plan = self._plans.currentText().strip()
+        if not plan or plan.startswith("("):
             return
         self._station.call(self.SERVICE, f"run {plan}")
 

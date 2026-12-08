@@ -90,7 +90,9 @@ UI 自己開 eCAL session,**而且會順手把 Log node 帶起來** —— 忘�
 `client.rate_of()`、payload 處理在 `client.prepare_payload()`,
 這個面板只負責選 topic 與顯示。
 
-**測試計畫** —— 列出 `plans/*.py`,Run / Abort 送給 `Main-Control`。
+**測試計畫** —— 列出 `plans/*.py`,Run / Abort 送給 `Main-Control`(UI 一開就起)。
+下拉框可以直接打字,在檔名後面接參數:`evk_power_cycle.py --cycles 1 --rest 0`。
+計畫印出的每一行(`Main-Control/raw`)即時顯示在下面,一直訂閱著,換分頁不會漏。
 
 **記錄** —— 「要記錄哪些 topic」,**依 node 分層**:勾 node 那一列就是這台全選,
 只選一部分時那一列顯示成部分勾選。`status` / `activity` / `state` 不會出現。
@@ -125,8 +127,6 @@ launch 檔裡每個 node 的 `setting` 會在它 ready 之後送過去。
 
 ## 已知限制
 
-- **「測試計畫」分頁按下去會收到 `ERR`**,因為 `Main-Control` node 還沒實作。
-  面板本身是好的,node 一做好就會通。
 - DUT console 的 `raw` 窗格要等 Serial / SSH DUT node 才有東西。
 - 「報告」分頁需要 QtWebEngine。沒有的話會顯示提示,改用「用瀏覽器開」。
 

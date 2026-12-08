@@ -28,6 +28,10 @@ nodes:
 **node 是 UI 的子行程。** 關掉 UI 就是結束測試:反向順序關閉,Log 最後關,
 確保它收得到其他 node 的最後資料。
 
+**Main-Control(測試計畫 runner)也一樣由 UI 起**,同名條目一樣跳過。關閉時它**最先**處理:
+還在跑的計畫先 abort、等它自己關完輸出,才去關儀器 —— 反過來的話計畫的
+`output_off` 會找不到 PFR node。
+
 **Log 由 UI 一開就起,不經過 launch 檔。** 忘記把它列進去就整場沒錄到,那代價太大;
 而且它沒有 port、不接在任何線上,本來就不像站上的一台裝置。launch 檔裡若還寫著
 `run: log` 會被跳過(否則會有兩個 Log 搶同一個 service 名稱)。
@@ -36,18 +40,25 @@ nodes:
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 import yaml
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
 from .. import client
-from ..core.topics import LOG_SERVICE
+from ..core.topics import LOG_SERVICE, MAIN_CONTROL_SERVICE
 from .bridge import Station
 
 DEFAULT_READY_TIMEOUT = 30.0
 LOG_RUN = "log"
 """`run:` 的名字。UI 自己起一個,所以 launch 檔裡的同名條目會被跳過。"""
+
+MAIN_RUN = "main_control"
+"""同上,測試計畫 runner。"""
+
+PLAN_STOP_TIMEOUT = 70.0
+"""關閉時等計畫收尾多久。Main-Control 自己在 abort 60 s 後會殺掉計畫並補關輸出。"""
 
 def launch_document(specs: list[dict], services: dict[int, str],
                     settings: dict[str, dict[str, str]], ready_timeout: float) -> dict:
@@ -63,7 +74,7 @@ def launch_document(specs: list[dict], services: dict[int, str],
     if log_settings:
         nodes.append({"run": LOG_RUN, "setting": log_settings})
     for index, spec in enumerate(specs):
-        if spec["run"] == LOG_RUN:
+        if spec["run"] in (LOG_RUN, MAIN_RUN):
             continue
         entry = {"run": spec["run"]}
         if spec.get("args"):
@@ -110,6 +121,7 @@ class Launcher(QObject):
         self._processes: list[list] = []   # [label, QProcess],label 會被改寫
         self._services: dict[int, str] = {}  # spec 的位置 → 註冊成的 service
         self._log_process: QProcess | None = None
+        self._main_process: QProcess | None = None
 
         self._before: set[str] = set()
         self._settings: list[str] = []
@@ -135,6 +147,15 @@ class Launcher(QObject):
         self._log_process.readyReadStandardOutput.connect(
             lambda: self._drain(self._log_process, LOG_SERVICE))
         self.output.emit(f"--- starting {LOG_RUN}")
+
+    def start_main_control(self) -> None:
+        """測試計畫 runner,跟 Log 一樣一直都在。"""
+        if self._main_process is not None:
+            return
+        self._main_process = self._spawn_process(MAIN_RUN, [])
+        self._main_process.readyReadStandardOutput.connect(
+            lambda: self._drain(self._main_process, MAIN_CONTROL_SERVICE))
+        self.output.emit(f"--- starting {MAIN_RUN}")
 
     @property
     def station(self) -> Station:
@@ -181,6 +202,10 @@ class Launcher(QObject):
             return
         spec = self._specs[self._index]
         run = spec["run"]
+        if run == MAIN_RUN:
+            self.output.emit(f"--- skipping {MAIN_RUN}(UI 已經起了一個)")
+            self._advance()
+            return
         if run == LOG_RUN:
             # UI 已經有一個 Log 了。兩個會搶同一個 service 名稱,也會各寫各的檔。
             self.output.emit(f"--- skipping {LOG_RUN}(UI 已經起了一個)")
@@ -283,6 +308,7 @@ class Launcher(QObject):
         使用者只是想收掉儀器,不是要關掉 UI。
         """
         self._deadline.stop()
+        self._stop_plan()
         for label, process in reversed(self._processes):
             if process.state() == QProcess.NotRunning:
                 continue
@@ -290,12 +316,39 @@ class Launcher(QObject):
             self._end(label, process)
         self._processes.clear()
 
+        if not keep_log and self._main_process is not None:
+            self.output.emit(f"--- stopping {MAIN_CONTROL_SERVICE}")
+            self._end(MAIN_CONTROL_SERVICE, self._main_process)
+            self._main_process = None
         if not keep_log and self._log_process is not None:
             self.output.emit(f"--- stopping {LOG_SERVICE}")
             self._stop_recording()
             self._end(LOG_SERVICE, self._log_process)
             self._log_process = None
         self.state.emit("已關閉", 0, 0)
+
+    def _stop_plan(self) -> None:
+        """還在跑的計畫先 abort,等它結束(它的 finally 要靠儀器 node 還活著才關得掉輸出)。"""
+        if self._main_process is None or self._main_process.state() == QProcess.NotRunning:
+            return
+        try:
+            reply = client.call(MAIN_CONTROL_SERVICE, "abort", connect_timeout=2.0)
+        except Exception as exc:
+            self.output.emit(f"[{MAIN_CONTROL_SERVICE}] abort 失敗:{exc}")
+            return
+        if not reply.startswith("OK aborting"):
+            return
+        self.output.emit(f"[{MAIN_CONTROL_SERVICE}] {reply},等計畫收尾…")
+        deadline = time.monotonic() + PLAN_STOP_TIMEOUT
+        while time.monotonic() < deadline:
+            try:
+                status = client.call(MAIN_CONTROL_SERVICE, "status", connect_timeout=2.0)
+            except Exception:
+                return
+            if not status.startswith("OK running"):
+                self.output.emit(f"[{MAIN_CONTROL_SERVICE}] {status}")
+                return
+            time.sleep(0.5)
 
     def _stop_recording(self) -> None:
         try:

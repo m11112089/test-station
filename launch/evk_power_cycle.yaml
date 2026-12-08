@@ -1,0 +1,20 @@
+# plans/evk_power_cycle.py 用:PFR-100L(COM7)供電給 EVK1100,COM9 是 Linux console,
+# BTM-4208SD(COM8)量溫度。
+# PFR 不帶 setting:連上時只讀現況、不改動 —— 電壓 / 限流先在面板設好,或在這裡加 set_voltage / set_current。
+# **不要把 output_on 寫進來,開檔就會送電。**
+# 跑之前把 TeraTerm / MobaXterm 對 COM9 的連線關掉,不然 Serial node 開不了 port。
+# BTM 錄 ch1–ch12:沒插探棒的 channel 不發佈,不會進 data.csv;之後補插的會自動錄進來。
+# 要給 channel 取名(圖上顯示名字而不是 ch1),在 btm_4208sd 底下加 setting,例如:
+#   setting:
+#   - set_channel ch1 SoC_heatsink
+nodes:
+- run: pfr_100l
+  args: --port COM7
+- run: serial_dut
+  args: --port COM9
+- run: btm_4208sd
+  args: --port COM8
+- run: log
+  setting:
+  - record PFR-100L/COM7/current PFR-100L/COM7/power PFR-100L/COM7/voltage Serial/COM9/raw BTM-4208SD/COM8/ch1 BTM-4208SD/COM8/ch2 BTM-4208SD/COM8/ch3 BTM-4208SD/COM8/ch4 BTM-4208SD/COM8/ch5 BTM-4208SD/COM8/ch6 BTM-4208SD/COM8/ch7 BTM-4208SD/COM8/ch8 BTM-4208SD/COM8/ch9 BTM-4208SD/COM8/ch10 BTM-4208SD/COM8/ch11 BTM-4208SD/COM8/ch12
+ready_timeout: 30.0

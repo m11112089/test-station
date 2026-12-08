@@ -130,6 +130,7 @@ class LaunchBar(QWidget):
 
     def start_log(self) -> None:
         self._launcher.start_log()
+        self._launcher.start_main_control()
 
     def shutdown(self) -> None:
         """UI 關掉時一併收掉所有 node,Log 最後關(README 3.1 的反向順序)。"""

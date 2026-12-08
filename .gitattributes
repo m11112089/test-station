@@ -1,0 +1,2 @@
+# 放到 Linux 板子上跑的 shell script:CRLF 會讓 /bin/sh 看不懂
+*.sh text eol=lf

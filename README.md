@@ -166,7 +166,8 @@ uv run visualization logs/2026-09-21_114517/data.csv
 | `set_channel <channel> <name>` | 設定 channel 的顯示名稱,寫入 payload 的 `name`;未設定時 = channel 名。是 setting |
 | `reconnect` | 手動重新開啟連線(重連逾時後使用) |
 
-DUT node(Serial / SSH)額外提供 `send <raw text>`:原樣送給 DUT。
+DUT node(Serial / SSH)額外提供 `send` / `sendln <text>` 送給 DUT,`wait` / `waitln <秒> <text>` 等回應。
+`wait` 會阻塞最多那麼多秒,`client.call` 依第一個參數自動延長呼叫逾時。
 
 ### 2.2 資料:eCAL Pub/Sub
 
@@ -241,7 +242,7 @@ node 用哪個 Python 跑跟 UI 保證一致。
 | PFR-100L | 送 `*IDN?`,回應含 `PFR-100L` |
 | PEL-3031E | 送 `*IDN?`,回應含 `PEL-3031E` |
 | BTM-4208SD | **只聽不送**:9600 8N1 下收到符合格式的 16 字元封包 |
-| Serial DUT | 由 DUT profile 的 `identify()` 決定 |
+| Serial | 不掃描,必須以 `--port` 指定(什麼裝置都可能接,沒有無害的辨識方式) |
 | SSH DUT | 不掃描,必須以 `--host` 指定 |
 
 ### 3.1 依序啟動整站
@@ -260,7 +261,7 @@ nodes:                                # 不用列 log,UI 會自己起
     setting:
       - set_channel ch3 SoC_heatsink
   - run: serial_dut
-    args: --dut axelera_board
+    args: --port COM9 --baud 115200
   - run: ssh_dut
     args: --dut axelera_board --host 192.168.1.50
 ready_timeout: 30                     # 每個 node 最多等 30 s 變 ok
@@ -312,22 +313,24 @@ ready_timeout: 30                     # 每個 node 最多等 30 s 變 ok
 - Topic:`BTM-4208SD/<port>/ch1` … `ch12`;**沒插探棒(over range)的 channel 不 publish**。
 - 詳見 [docs/devices/BTM-4208SD/README.md](docs/devices/BTM-4208SD/README.md)。
 
-### Serial / SSH — DUT node
+### Serial — 通用 COM 收送(TeraTerm 巨集子集)
 
-通用傳輸 node,DUT 相關的邏輯全部放在 **DUT profile**(`src/teststation/duts/<name>.py`):
-
-| profile 內容 | 用途 |
-|---|---|
-| `identify(port)` | 掃描時辨識這台 DUT |
-| `commands` | 對外開放的 method(格式同 `describe`) |
-| `parse(line)` | 從一行回傳解析出 `{channel: value}`,node 負責 publish |
+- 接任何講文字的序列埠裝置。收到的每一行發佈到 `Serial/<port>/raw`(UI 的 DUT console、Log 的 `console.log`)。
+- 命令:`send` / `sendln`(可寫 `\r \n \xHH`)、`wait` / `waitln <秒> <text>`、`flushrecv`、`set_eol`。
+- `run_script <path>` 在背景跑 `.ttl` 腳本(`sendln`、`wait`、`timeout =`、`goto`、`if result=0 goto` ……),
+  `script` 看進度、`abort_script` 中止。範例在 `scripts/`。
+- **連上時什麼都不送**;不掃描,一定要 `--port`。`--baud`、`--format 8N1`、`--eol cr|lf|crlf`。
+- 詳見 [INTERFACE.md](src/teststation/nodes/serial_dut/INTERFACE.md)。
 
 ```
-uv run python -m teststation.nodes.serial_dut.node --dut axelera_board [--port COM5]
-uv run python -m teststation.nodes.ssh_dut.node    --dut axelera_board --host 192.168.1.50
+uv run python -m teststation.nodes.serial_dut.node --port COM9
 ```
 
-新增一種 DUT 只需新增一個 profile,不改 node。
+### SSH DUT 與 DUT profile(未實作)
+
+DUT 相關的邏輯預計放在 **DUT profile**(`src/teststation/duts/<name>.py`):`identify(port)` 掃描辨識、
+`commands` 對外開放的 method、`parse(line)` 從一行回傳解析出 `{channel: value}` 由 node publish。
+SSH DUT 以 `--host` 指定,不掃描。
 
 ### Log
 
@@ -356,24 +359,28 @@ plotly 內嵌所以離線可看。**UI 完全不碰報告**,它只管記錄。�
 
 ### Main-Control — 測試計畫 runner
 
-測試計畫是 `plans/` 下的 Python 腳本,使用 `teststation.control` 提供的 client API:
+**UI 一開就起**(跟 Log 一樣,不列在 launch 檔裡)。「測試計畫」分頁選 `plans/*.py` 按 Run。
 
-```python
-from teststation.control import cmd, start, stop, mark, wait_until, sleep
+測試計畫是 `plans/` 下的獨立 Python 腳本,用 `teststation.client` 送命令(`client.call`)、
+用 `client.Console` 等 Serial node 印出某一行。手動跑跟從 UI 跑是同一支程式:
 
-start("burn_in_45C")
-cmd("BTM-4208SD/COM7", "set_channel ch3 SoC_heatsink")
-cmd("PFR-100L/COM20", "set_voltage 12")
-cmd("PFR-100L/COM20", "output_on")
-mark("DUT power on")
-wait_until("BTM-4208SD/COM7/ch3", lambda v: v > 45, timeout=1800)
-sleep(3600)
-stop()
+```
+uv run python plans/evk_power_cycle.py --cycles 1 --rest 0
 ```
 
-- `cmd()` 送出的字串與 UI 按鈕送的完全相同,走同一個 `teststation.client`。
-- Main-Control 本身的 service:`run <plan>`、`abort`,並 publish 執行進度。
-- **abort 或腳本例外時**,runner 在 `finally` 裡關閉所有 PFR 輸出,並對 Log 下 `mark` 與 `stop`。
+| method | 說明 |
+|---|---|
+| `run <plan> [args]` | 執行 `plans/<plan>`(只能是那個資料夾底下的 `.py`),後面可帶參數。一次只跑一份 |
+| `abort` | 等同對計畫按 Ctrl+C:計畫的 `except KeyboardInterrupt` / `finally` 照樣會跑 |
+| `status` | `idle` / `running <plan> (N min)` / `done` / `failed` / `aborted <plan> (exit N)` |
+
+- 計畫印出的每一行發佈到 `Main-Control/raw`,UI「測試計畫」分頁顯示這個;Log 也可以 `record` 它。
+- abort 會叫醒正在 `time.sleep(1800)` 的計畫(runner 換掉了 `time.sleep`,見 `runner.py`)。
+  60 s 內沒結束就殺掉。
+- **計畫不是正常結束(abort、例外、exit code 非 0)時**,Main-Control 再對站上所有 PEL 下 `load_off`、
+  所有 PFR 下 `output_off`。計畫自己收過尾的話只是重複,沒有害處。**不碰 Log**:記錄從 launch 開始一直到 UI 關閉。
+- 關掉 UI 時,還在跑的計畫**先** abort、等它收尾(最多 70 s),才關儀器 node。
+- 詳見 [INTERFACE.md](src/teststation/nodes/main_control/INTERFACE.md)。
 
 ## 5. 命令來源平權
 
@@ -411,13 +418,15 @@ test-station/
 │  │  ├─ pfr_100l/     # node.py、scpi.py、INTERFACE.md
 │  │  ├─ pel_3031e/    # node.py、INTERFACE.md
 │  │  ├─ btm_4208sd/   # node.py、protocol.py、INTERFACE.md
-│  │  ├─ serial_dut/
+│  │  ├─ serial_dut/   # node.py、ttl.py(TTL 子集)、INTERFACE.md
 │  │  ├─ ssh_dut/
+│  │  ├─ main_control/ # node.py、runner.py(abort = Ctrl+C)、INTERFACE.md
 │  │  └─ log/          # node.py、sync.py、report.py、chart_template.html、plotly.min.js
 │  ├─ duts/            # DUT profile
 │  ├─ control/         # Main-Control runner 與計畫用 client API
 │  └─ ui/              # PySide6:app、bridge、panels、launch
 ├─ launch/             # 站台配置(*.yaml)
+├─ scripts/            # Serial node 的 TTL 腳本(*.ttl)
 ├─ plans/              # 測試計畫腳本
 ├─ tests/
 ├─ docs/
