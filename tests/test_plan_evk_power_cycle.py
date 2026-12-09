@@ -65,6 +65,10 @@ PHY_OUTPUT = [
     "Register 0x01: 0x7949",
     "Register 0x05: 0000",
     "Register 0x1f: 0x0300",
+    "--- MMD 2 (strap status / RGMII pad skew) ---",
+    "MMD 2.0x00: 0000",
+    "MMD 2.0x02: 0x0080",
+    "MMD 2.0x03: ERROR (read failed)",
 ]
 
 DMESG_OUTPUT = [
@@ -97,11 +101,13 @@ class Bench:
     def __init__(self, *, boot=True, iperf=IPERF_OUTPUT, iperf_100m=IPERF_100M_OUTPUT,
                  ifconfig=IFCONFIG_OUTPUT, ethtool=(), dmesg=DMESG_OUTPUT,
                  mac_stats=MAC_STATS_OUTPUT, phy=PHY_OUTPUT, set_ip=(),
-                 poweroff=True, reject=(), interrupt_at=None, stale_prompt=False):
+                 poweroff=True, reject=(), interrupt_at=None, stale_prompt=False,
+                 uboot=True):
         self.sent: list[tuple[str, str]] = []
         self.slept: list[float] = []
         self.dut = FakeConsole(DUT)
         self.boot, self.iperf, self.poweroff = boot, iperf, poweroff
+        self.uboot = uboot
         self.iperfs = [iperf, iperf_100m]
         self.shell = {plan.IFCONFIG: list(ifconfig), plan.SET_100M: list(ethtool),
                       plan.DMESG: list(dmesg), plan.MAC_STATS: list(mac_stats),
@@ -115,8 +121,10 @@ class Bench:
             raise KeyboardInterrupt
         if (service, line) in self.reject:
             raise plan.PlanError(f"{service} {line}: ERR")
-        if (service, line) == (PSU, "output_on") and self.boot:
-            self.dut.feed(["U-Boot 2022.01", "Starting kernel ...",
+        if (service, line) == (PSU, "output_on") and self.uboot:
+            self.dut.feed(["U-Boot 2022.01", "Hit any key to stop autoboot:  2 "])
+        elif (service, line) == (DUT, "sendln boot") and self.boot:
+            self.dut.feed(["boot", "Starting kernel ...",
                            "evk1100-1-0-0 login: root (automatic login)", "root@evk1100-1-0-0:~# "])
         elif line == f"sendln {plan.IPERF}":
             self.dut.feed(self.iperfs[sum(1 for s in self.sent if s == (DUT, line)) % 2 - 1])
@@ -141,12 +149,17 @@ def test_full_cycle_order_and_results():
     assert bench.sent == [
         (PSU, "output_off"),
         (PSU, "output_on"),
+        (DUT, plan.ENTER),
+        (DUT, plan.ENTER),
+        (DUT, "sendln led mio36 off"),
+        (DUT, "sendln led mio36 on"),
+        (DUT, "sendln boot"),
         (DUT, "sendln ifconfig eth0 192.168.1.100"),
         (DUT, "sendln iperf3 -c 192.168.1.1"),
         (DUT, "sendln ifconfig eth0"),
         (DUT, "sendln ethtool -S eth0"),
         (DUT, "sendln ./phy.sh"),
-        (DUT, "sendln ethtool -s eth0 speed 100 duplex full autoneg off"),
+        (DUT, "sendln ethtool -s eth0 speed 100 duplex full autoneg on"),
         (DUT, "sendln iperf3 -c 192.168.1.1"),
         (DUT, "sendln ifconfig eth0"),
         (DUT, "sendln ethtool -S eth0"),
@@ -155,7 +168,8 @@ def test_full_cycle_order_and_results():
         (DUT, "sendln poweroff"),
         (PSU, "output_off"),
     ]
-    assert bench.slept == [10, plan.SETTLE_AFTER_BOOT, plan.SETTLE_AFTER_IP, 1, 1, plan.SETTLE_AFTER_100M, 1, 1]
+    assert bench.slept == [10, 1, 1, 1, plan.SETTLE_AFTER_BOOT, plan.SETTLE_AFTER_IP, 1, 1, plan.SETTLE_AFTER_100M, 1, 1,
+                           plan.SETTLE_AFTER_POWEROFF]
     assert (c.boot, c.iperf, c.poweroff) == (True, True, True)
     assert (c.sender_mbps, c.receiver_mbps) == (941, 938)
     assert c.eth0_ip == c.eth0_ip_100m == "192.168.1.10"
@@ -163,6 +177,7 @@ def test_full_cycle_order_and_results():
     assert (c.sender_100m, c.receiver_100m) == (94.9, 93.8)
     assert c.rx_frames == c.rx_frames_100m == 81188
     assert c.phy_regs == c.phy_regs_100m == "00=1140 01=7949 05=0000 1f=0300"
+    assert c.mmd == c.mmd_100m == "2.00=0000 2.02=0080"
     assert c.errors == []
 
 
@@ -176,7 +191,7 @@ def test_set_ip_failure_is_recorded_and_iperf_still_runs():
 def test_missing_phy_sh_is_not_an_error():
     bench = Bench(phy=["-sh: ./phy.sh: No such file or directory"])
     [c] = bench.run(cycles=1)
-    assert c.phy_regs is None and c.errors == []
+    assert c.phy_regs is None and c.mmd is None and c.errors == []
 
 
 def test_mac_stats_without_rx_frames_is_not_an_error():
@@ -258,6 +273,14 @@ def test_boot_timeout_skips_the_rest_and_powers_off():
     [c] = bench.run(cycles=1)
     assert c.boot is False and c.iperf is None and c.poweroff is None
     assert "boot" in c.errors[0]
+    assert bench.sent[-2:] == [(DUT, "sendln boot"), (PSU, "output_off")]
+
+
+def test_no_uboot_countdown_skips_the_rest_and_powers_off():
+    bench = Bench(uboot=False)
+    [c] = bench.run(cycles=1)
+    assert c.boot is False and c.iperf is None
+    assert "u-boot" in c.errors[0]
     assert bench.sent[-2:] == [(PSU, "output_on"), (PSU, "output_off")]
 
 
@@ -291,6 +314,7 @@ def test_poweroff_timeout_still_cuts_power():
     [c] = bench.run(cycles=1)
     assert c.poweroff is False
     assert bench.sent[-1] == (PSU, "output_off")
+    assert plan.SETTLE_AFTER_POWEROFF not in bench.slept
 
 
 def test_serial_err_is_recorded_not_fatal():

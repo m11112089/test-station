@@ -1,6 +1,10 @@
 """EVK1100 上下電循環:開機 → iperf3(1G、100M)→ poweroff → 斷電 → 休息,共 50 次。
 
     PFR(COM7)開輸出
+    等 COM9 出現 U-Boot 的 "Hit any key to stop autoboot"(120 s)
+        沒等到:記一次 error,跳過本次其餘步驟(直接斷電)
+    送 Enter 停下 autoboot → 1 s → Enter
+    U-Boot 命令 led mio36 off → 1 s → led mio36 on → 1 s → boot
     等 COM9 出現 "root@"(任何主機名)或 "login: root (automatic login)"(120 s)
         沒等到:記一次 error,跳過本次其餘步驟(直接斷電)
     sleep SETTLE_AFTER_BOOT
@@ -9,11 +13,11 @@
         timeout 時先送 Ctrl+C,把 shell 要回來
     COM9 ifconfig eth0 → 1 s → ethtool -S eth0 → 1 s → ./phy.sh
         記下 IP、MAC 硬體的 rx_frames、PHY 暫存器 0x00–0x1F(phy.sh 要先放到 /home/root/)
-    COM9 ethtool -s eth0 speed 100 duplex full autoneg off(降速成 100M)
+    COM9 ethtool -s eth0 speed 100 duplex full autoneg on(只廣告 100M 全雙工,重新協商)
     sleep 15 s
     COM9 iperf3 -c 192.168.1.1(同上),再做一次 ifconfig → ethtool -S → ./phy.sh
     COM9 dmesg | grep eth0,確認有 "Link is Up - 100Mbps"
-    COM9 poweroff,等 "reboot: Power down"(120 s)
+    COM9 poweroff,等 "reboot: Power down"(120 s),收到後再等 20 s
     PFR 關輸出
     sleep REST(最後一次之後不睡)
     ifconfig / ethtool / dmesg 各等 echo 與 prompt 最多 10 s;輸出逐行寫進計畫的 log。
@@ -54,6 +58,14 @@ DUT = "Serial/COM9"
 CYCLES = 50
 REST = 5 * 60
 
+AUTOBOOT_PATTERNS = ("Hit any key to stop autoboot",)
+"""上電後先等 U-Boot 的倒數,送 Enter 停下來,在 U-Boot 裡做事再 boot。"""
+ENTER = r"send \r"
+"""Serial node 的 send 認 ``\r``:只送一個 CR(U-Boot 的 Enter)。"""
+UBOOT_COMMANDS = ("led mio36 off", "led mio36 on", "boot")
+"""停下 autoboot 之後依序送的 U-Boot 命令,每個之間隔 UBOOT_STEP。"""
+UBOOT_STEP = 1.0
+
 BOOT_PATTERNS = ("root@", "login: root (automatic login)")
 """不綁主機名:板子換名字(evk1100-1-0-0、evb3000 ...)計畫照樣能用。"""
 BOOT_TIMEOUT = 120.0
@@ -72,7 +84,7 @@ _INET = re.compile(r"\binet (?:addr:)?(\d+\.\d+\.\d+\.\d+)")
 SET_IP = "ifconfig eth0 192.168.1.100"
 SETTLE_AFTER_IP = 5.0
 """設完 IP 後等這麼久再跑 iperf3。"""
-SET_100M = "ethtool -s eth0 speed 100 duplex full autoneg off"
+SET_100M = "ethtool -s eth0 speed 100 duplex full autoneg on"
 SETTLE_AFTER_100M = 15.0
 """改速後 link 會斷一下再重新連上,等它回來才測第二次 iperf。"""
 MAC_STATS = "ethtool -S eth0"
@@ -83,12 +95,15 @@ PHY_DUMP = "./phy.sh"
 """板子 /home/root/phy.sh(repo 的 scripts/phy.sh):用 phytool 印出 PHY 暫存器 0x00–0x1F。
 console 登入後就在 /home/root,所以用相對路徑。"""
 _PHY_REG = re.compile(r"^Register 0x([0-9a-fA-F]{2}):\s*(?:0x)?([0-9a-fA-F]+)\s*$")
+_MMD_REG = re.compile(r"^MMD (\d+)\.0x([0-9a-fA-F]{2}):\s*(?:0x)?([0-9a-fA-F]+)\s*$")
 DMESG = "dmesg | grep eth0"
 LINK_100M = "Link is Up - 100Mbps"
 _KERNEL = re.compile(r"^\s*\[\s*\d+\.\d+\]")  # kernel log 印到 console 上的行
 
 POWEROFF_PATTERNS = ("reboot: Power down",)
 POWEROFF_TIMEOUT = 120.0
+SETTLE_AFTER_POWEROFF = 20.0
+"""收到 "reboot: Power down" 之後,等這麼久才關 PFR 輸出。沒收到就不等(已經等了 120 s)。"""
 
 _BITRATE = re.compile(r"([\d.]+)\s+([KMG]?)bits/sec.*\b(sender|receiver)\s*$")
 _SCALE = {"": 1e-6, "K": 1e-3, "M": 1.0, "G": 1e3}
@@ -150,6 +165,8 @@ class Cycle:
     """ethtool -S 的 rx_frames(MAC 硬體收到的 frame 數)。"""
     phy_regs: str | None = None
     """./phy.sh 讀到的 PHY 暫存器,``00=1140 01=7949 ...``。"""
+    mmd: str | None = None
+    """./phy.sh 讀到的 MMD 暫存器,``2.00=0008 2.01=0083 2.02=4001 ...``。"""
     set_100m: bool | None = None
     iperf_100m: bool | None = None
     sender_100m: float | None = None
@@ -157,6 +174,7 @@ class Cycle:
     eth0_ip_100m: str | None = None
     rx_frames_100m: int | None = None
     phy_regs_100m: str | None = None
+    mmd_100m: str | None = None
     link_100m: bool | None = None
     """dmesg 裡有沒有 "Link is Up - 100Mbps"。"""
     poweroff: bool | None = None
@@ -169,8 +187,9 @@ class Cycle:
 
 
 CSV_FIELDS = ("cycle", "started", "boot", "iperf", "sender_mbps", "receiver_mbps",
-              "eth0_ip", "rx_frames", "phy_regs", "set_100m", "iperf_100m", "sender_100m",
-              "receiver_100m", "eth0_ip_100m", "rx_frames_100m", "phy_regs_100m", "link_100m",
+              "eth0_ip", "rx_frames", "phy_regs", "mmd", "set_100m", "iperf_100m", "sender_100m",
+              "receiver_100m", "eth0_ip_100m", "rx_frames_100m", "phy_regs_100m", "mmd_100m",
+              "link_100m",
               "poweroff", "errors")
 
 
@@ -186,9 +205,10 @@ def _cell(value) -> str:
 
 def row(c: Cycle) -> list[str]:
     return [_cell(v) for v in (c.number, c.started, c.boot, c.iperf, c.sender_mbps,
-                               c.receiver_mbps, c.eth0_ip, c.rx_frames, c.phy_regs,
+                               c.receiver_mbps, c.eth0_ip, c.rx_frames, c.phy_regs, c.mmd,
                                c.set_100m, c.iperf_100m, c.sender_100m, c.receiver_100m,
-                               c.eth0_ip_100m, c.rx_frames_100m, c.phy_regs_100m, c.link_100m,
+                               c.eth0_ip_100m, c.rx_frames_100m, c.phy_regs_100m, c.mmd_100m,
+                               c.link_100m,
                                c.poweroff)] + ["; ".join(c.errors)]
 
 
@@ -270,27 +290,37 @@ def mac_stats(cmd: Callable[[str, str], str], dut: Console, c: Cycle) -> int | N
     return None
 
 
-def phy_regs(cmd: Callable[[str, str], str], dut: Console, c: Cycle) -> str | None:
-    """``./phy.sh`` → 暫存器值依序串成一格,例如 ``00=1140 01=7949 ... 1f=0300``,
-    方便在 CSV 裡比對好壞兩次開機。印不出暫存器(沒有 phy.sh / phytool)不算 error。"""
+def parse_phy(lines: list[str]) -> tuple[str | None, str | None]:
+    """phy.sh 的輸出 → (標準暫存器, MMD 暫存器),各串成一格:
+    ``00=1140 01=7949 ... 1f=0300`` 與 ``2.00=0008 2.01=0083 ...``。讀失敗的 MMD 行不列。"""
+    regs = [m.groups() for m in map(_PHY_REG.match, lines) if m]
+    mmds = [m.groups() for m in map(_MMD_REG.match, lines) if m]
+    return (" ".join(f"{reg.lower()}={int(value, 16):04x}" for reg, value in regs) or None,
+            " ".join(f"{dev}.{reg.lower()}={int(value, 16):04x}" for dev, reg, value in mmds)
+            or None)
+
+
+def phy_regs(cmd: Callable[[str, str], str], dut: Console,
+             c: Cycle) -> tuple[str | None, str | None]:
+    """``./phy.sh`` → (標準暫存器, MMD 暫存器),方便在 CSV 裡比對好壞兩次開機。
+    印不出暫存器(沒有 phy.sh / phytool)不算 error。"""
     output = shell(cmd, dut, PHY_DUMP, c)
-    regs = [m.groups() for m in map(_PHY_REG.match, output or []) if m]
-    if not regs:
-        if output:
-            log(f"phy.sh: no registers ({output[-1]})")
-        return None
-    return " ".join(f"{reg.lower()}={int(value, 16):04x}" for reg, value in regs)
+    regs, mmd = parse_phy(output or [])
+    if regs is None and output:
+        log(f"phy.sh: no registers ({output[-1]})")
+    return regs, mmd
 
 
 def diagnose(cmd: Callable[[str, str], str], dut: Console, c: Cycle,
-             sleep: Callable[[float], None]) -> tuple[str | None, int | None, str | None]:
+             sleep: Callable[[float], None]
+             ) -> tuple[str | None, int | None, str | None, str | None]:
     """iperf 之後的診斷:ifconfig → 1 s → ethtool -S → 1 s → ./phy.sh。
     回傳 (eth0 IP, MAC 的 rx_frames, PHY 暫存器)。"""
     ip = check_eth0(cmd, dut, c)
     sleep(1)
     frames = mac_stats(cmd, dut, c)
     sleep(1)
-    return ip, frames, phy_regs(cmd, dut, c)
+    return ip, frames, *phy_regs(cmd, dut, c)
 
 
 def network(cmd: Callable[[str, str], str], dut: Console, c: Cycle,
@@ -307,7 +337,7 @@ def network(cmd: Callable[[str, str], str], dut: Console, c: Cycle,
     sleep(SETTLE_AFTER_IP)
 
     c.iperf, c.sender_mbps, c.receiver_mbps = iperf(cmd, dut, c, sleep, "iperf")
-    c.eth0_ip, c.rx_frames, c.phy_regs = diagnose(cmd, dut, c, sleep)
+    c.eth0_ip, c.rx_frames, c.phy_regs, c.mmd = diagnose(cmd, dut, c, sleep)
 
     output = shell(cmd, dut, SET_100M, c)
     if output is not None:
@@ -320,7 +350,7 @@ def network(cmd: Callable[[str, str], str], dut: Console, c: Cycle,
     sleep(SETTLE_AFTER_100M)
 
     c.iperf_100m, c.sender_100m, c.receiver_100m = iperf(cmd, dut, c, sleep, "iperf 100M")
-    c.eth0_ip_100m, c.rx_frames_100m, c.phy_regs_100m = diagnose(cmd, dut, c, sleep)
+    c.eth0_ip_100m, c.rx_frames_100m, c.phy_regs_100m, c.mmd_100m = diagnose(cmd, dut, c, sleep)
 
     output = shell(cmd, dut, DMESG, c)
     if output is not None:
@@ -338,6 +368,17 @@ def run_cycle(number: int, cmd: Callable[[str, str], str], dut: Console,
         dut.flush()
         cmd(PSU, "output_on")
         _ensure_connected(cmd, [dut])
+        if dut.expect(AUTOBOOT_PATTERNS, BOOT_TIMEOUT) is None:
+            c.boot = False
+            c.error(f"u-boot: no '{AUTOBOOT_PATTERNS[0]}' within {BOOT_TIMEOUT:g}s")
+            return c
+        cmd(DUT, ENTER)
+        sleep(UBOOT_STEP)
+        cmd(DUT, ENTER)
+        for i, command in enumerate(UBOOT_COMMANDS):
+            if i:
+                sleep(UBOOT_STEP)
+            cmd(DUT, f"sendln {command}")
         c.boot = dut.expect(BOOT_PATTERNS, BOOT_TIMEOUT) is not None
         if not c.boot:
             c.error(f"boot: no {' / '.join(BOOT_PATTERNS)} within {BOOT_TIMEOUT:g}s")
@@ -351,7 +392,9 @@ def run_cycle(number: int, cmd: Callable[[str, str], str], dut: Console,
         dut.flush()
         cmd(DUT, "sendln poweroff")
         c.poweroff = dut.expect(POWEROFF_PATTERNS, POWEROFF_TIMEOUT) is not None
-        if not c.poweroff:
+        if c.poweroff:
+            sleep(SETTLE_AFTER_POWEROFF)
+        else:
             c.error(f"poweroff: no 'reboot: Power down' within {POWEROFF_TIMEOUT:g}s")
     except PlanError as exc:
         if str(exc).startswith(PSU):
