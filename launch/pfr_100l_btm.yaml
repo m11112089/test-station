@@ -1,0 +1,19 @@
+# PFR-100L(COM7)電源 + BTM-4208SD(COM8)溫度,Log 記錄電壓、電流、功率與 ch1–ch12。
+# PFR 不帶 setting:連上時只讀現況、不改動 —— 電壓 / 限流在面板設,或在這裡加,例如:
+#   setting:
+#   - set_voltage 12
+#   - set_current 2
+# **不要把 output_on 寫進來,開檔就會送電。**
+# BTM 錄 ch1–ch12:沒插探棒的 channel 不發佈,不會進 data.csv;之後補插的會自動錄進來。
+# 要給 channel 取名(圖上顯示名字而不是 ch1),在 btm_4208sd 底下加 setting,例如:
+#   setting:
+#   - set_channel ch1 SoC_heatsink
+nodes:
+- run: pfr_100l
+  args: --port COM7
+- run: btm_4208sd
+  args: --port COM8
+- run: log
+  setting:
+  - record PFR-100L/COM7/voltage PFR-100L/COM7/current PFR-100L/COM7/power BTM-4208SD/COM8/ch1 BTM-4208SD/COM8/ch2 BTM-4208SD/COM8/ch3 BTM-4208SD/COM8/ch4 BTM-4208SD/COM8/ch5 BTM-4208SD/COM8/ch6 BTM-4208SD/COM8/ch7 BTM-4208SD/COM8/ch8 BTM-4208SD/COM8/ch9 BTM-4208SD/COM8/ch10 BTM-4208SD/COM8/ch11 BTM-4208SD/COM8/ch12
+ready_timeout: 30.0

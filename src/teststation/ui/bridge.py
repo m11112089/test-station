@@ -24,7 +24,7 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
 
 from .. import client as common
 from ..core.describe import setting_key
-from ..core.topics import LOG_SERVICE, is_measurement, is_measurement_topic
+from ..core.topics import LOG_SERVICE, MAIN_CONTROL_SERVICE, is_measurement, is_measurement_topic
 
 DISCOVERY_INTERVAL_MS = 2000
 """多久重新問一次站上有哪些 node 與 topic。"""
@@ -118,6 +118,9 @@ class Station(QObject):
     """(service, 命令清單):命令面板用來長出按鈕。"""
 
     log_state = Signal(dict)
+
+    plan_line = Signal(str)
+    """測試計畫印出的一行(`Main-Control/raw`)。"""
     """Log node 的錄製狀態(`Log/state`)。"""
 
     rate = Signal(str, object)
@@ -136,6 +139,7 @@ class Station(QObject):
         self._data_subs: dict[str, ecal.Subscriber] = {}
         self._console_subs: dict[str, ecal.Subscriber] = {}
         self._log_sub: ecal.Subscriber | None = None
+        self._plan_sub: ecal.Subscriber | None = None
         self._rate_sub: ecal.Subscriber | None = None
         self._rate_topic = ""
         self._rate_times: deque[float] = deque(maxlen=50)
@@ -164,11 +168,19 @@ class Station(QObject):
         return {node: dict(items) for node, items in self._settings.items() if items}
 
     def remember_setting(self, node: str, line: str) -> None:
-        """記下一筆成功的設定命令。不是設定的命令會被忽略。"""
+        """記下一筆成功的設定命令。不是設定的命令會被忽略。
+
+        **順序 = 最後一次設定的先後**:重設同一個 key 會把它移到最後。存成 launch 檔時
+        照這個順序重放,儀器才會停在跟現在一樣的狀態 —— PEL-3031E 設 CC / CP 值會順便
+        切模式,`set_mode CV` 之後再 `set_power 2` 就是 CP,順序一換結果就不同。
+        """
         arity = self._arity_if_setting(node, line)
         if arity is None:
             return
-        self._settings.setdefault(node, {})[setting_key(line, arity)] = line
+        items = self._settings.setdefault(node, {})
+        key = setting_key(line, arity)
+        items.pop(key, None)
+        items[key] = line
         self.settings_changed.emit()
 
     def _arity_if_setting(self, node: str, line: str) -> int | None:
@@ -190,16 +202,17 @@ class Station(QObject):
 
     def start(self) -> None:
         self.watch_log()
+        self.watch_plan()
         self._discover()
         self._timer.start()
 
     def stop(self) -> None:
         self._timer.stop()
         self._rate_timer.stop()
-        for sub in (self._log_sub, self._rate_sub):
+        for sub in (self._log_sub, self._rate_sub, self._plan_sub):
             if sub is not None:
                 sub.remove_receive_callback()
-        self._log_sub = self._rate_sub = None
+        self._log_sub = self._rate_sub = self._plan_sub = None
         for subs in (self._status_subs, self._data_subs, self._console_subs):
             for sub in subs.values():
                 sub.remove_receive_callback()
@@ -250,6 +263,14 @@ class Station(QObject):
         sub = ecal.Subscriber(topic)
         sub.set_receive_callback(lambda _t, _dt, data, *_: handler(data.buffer))
         return sub
+
+    def watch_plan(self) -> None:
+        """訂閱測試計畫的輸出。一直開著:計畫可能跑 26 小時,換分頁不該漏行。"""
+        if self._plan_sub is not None:
+            return
+        self._plan_sub = self._subscribe(
+            f"{MAIN_CONTROL_SERVICE}/raw",
+            lambda raw: self.plan_line.emit(raw.decode("utf-8", "replace").rstrip()))
 
     def watch_log(self) -> None:
         """訂閱 Log node 的狀態。它沒有 `v`,所以不會混進即時數值表。"""

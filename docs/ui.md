@@ -90,7 +90,9 @@ UI 自己開 eCAL session,**而且會順手把 Log node 帶起來** —— 忘�
 `client.rate_of()`、payload 處理在 `client.prepare_payload()`,
 這個面板只負責選 topic 與顯示。
 
-**測試計畫** —— 列出 `plans/*.py`,Run / Abort 送給 `Main-Control`。
+**測試計畫** —— 列出 `plans/*.py`,Run / Abort 送給 `Main-Control`(UI 一開就起)。
+下拉框可以直接打字,在檔名後面接參數:`evk_power_cycle.py --cycles 1 --rest 0`。
+計畫印出的每一行(`Main-Control/raw`)即時顯示在下面,一直訂閱著,換分頁不會漏。
 
 **記錄** —— 「要記錄哪些 topic」,**依 node 分層**:勾 node 那一列就是這台全選,
 只選一部分時那一列顯示成部分勾選。`status` / `activity` / `state` 不會出現。
@@ -115,14 +117,16 @@ launch 檔裡每個 node 的 `setting` 會在它 ready 之後送過去。
 **設定**不是動作 —— node 在 `describe` 裡標了 `"setting": true` 的才算,
 所以 `output_on` 不會被存進去,下次開檔也不會意外送電。
 同一個設定設過很多次的話,存的是最後一次的值。
+寫出的**順序 = 最後一次設定的先後**,不排序:有些儀器的設定會互相影響(PEL-3031E
+設 CC / CP 值會順便切模式),照時間先後重放,儀器才會停在跟存檔當下一樣的狀態。
+每筆設定配回哪個 node,看的是它在 launch 檔裡的**位置**(跳過的 `run: log` 也算一筆),
+不是 `run` 名稱 —— 同一種 node 開兩台時也分得開。
 
 **node 是 UI 的子行程:關掉 UI 就是結束測試。** 關閉時以反向順序進行,Log 最後關,
 而且會先送 Log 一個 `stop` —— 所以錄到一半關站,檔案一樣會正常關好。
 
 ## 已知限制
 
-- **「測試計畫」分頁按下去會收到 `ERR`**,因為 `Main-Control` node 還沒實作。
-  面板本身是好的,node 一做好就會通。
 - DUT console 的 `raw` 窗格要等 Serial / SSH DUT node 才有東西。
 - 「報告」分頁需要 QtWebEngine。沒有的話會顯示提示,改用「用瀏覽器開」。
 

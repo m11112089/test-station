@@ -14,19 +14,31 @@
 
 ## PFR-100L — 待補的實機驗證
 
-邏輯都已實作並以假裝置(`tests/test_pfr_100l.py`)測過,但**沒接過實機**。
+2026-10-28 已接實機(COM7,USB-CDC)與 PEL-3031E 對測過,下面是還沒驗到的。
 
-- [ ] USB-CDC(後面板 Type B,`F-29 = 3`):確認 Windows 出現 COM、自動掃描找得到、activity 寫 `via USB-CDC`
-      —— 這一項同時驗證 GW Instek 的 USB VID 是 `0x2184`(只影響 log 上的標示)
+- [ ] USB-CDC 自動掃描與 activity 的 `via USB-CDC`。2026-10-28 已在 COM7(FW 01.35.20240312)上以
+      `--port` 驗過連線、命令、100 W 鎖、量測,USB VID 確認是 `0x2184`
 - [ ] RS232(Remote-IN + PSU-232,`F-29 = 1`):出廠 115200 與改過 `F-71` 搭配 `--baud` 各一次
-- [ ] `:MEAS:ALL?` / `:SYST:ERR?` 的實際回應格式(目前照手冊範例寫)
 - [ ] 送電中拔 USB → `reconnecting`,插回去自己恢復(Windows 要配回同一個 COM 號)
-- [ ] `set_voltage` / `set_current` 在 Output ON 時改值,量測跟著變
+
+## PEL-3031E — 待補的實機驗證
+
+2026-10-28 在 COM3(FW V1.03.002)上驗過:USB-CDC 連線、自動掃描、`*IDN?` 辨識、狀態查詢、
+量測發佈、設定命令、L range 下 `set_current 10` 被拒收;接 PFR-100L(COM7)對測:
+CC 0.5 A 兩台電流一致、CV 4 V 時 PFR 進限流 1 A、拉載中換模式會關 load(node 回覆會講)。
+
+- [ ] **CP 崩潰**:Low range、CP 2 W、PFR 5 V 供電,10 次裡 8 次電壓掉到 ~0 V、電流卡在電源限流
+      (限流 1 A、2 A 都一樣)。查 `:POWer:RESPonse`、H range、較高功率是否不同。查清楚前文件寫「先別用 CP」
+- [ ] 對測第二輪出現過一次:CC 0.5 A `load_on` 後 PEL 量到 0 V / 0 A、PFR 也只有 0.002 A。
+      之後兩輪與直接追蹤 node 收發都沒重現,原因不明。若再出現,同時記下面板顯示
+- [ ] **ROCP**:PFR 30 V 已輸出時 PEL CV 17 V `load_on` 跳 ROCP(Low range 6.6 A)。推測是電源輸出電容放電突波,未驗證;避法是先開 eLoad 再開電源或改 High range。`plans/pfr_pel_cycle_4h.py` 目前維持原順序,只靠 `check` 偵測後停下
+- [ ] 拉載中拔 USB → `reconnecting`,插回去自己恢復;負載本身是否繼續拉載
+- [ ] CR 模式要不要開(單位 mS / OHM 的處理)
 
 ## UI / launcher — 待補
 
-- [ ] UI 的 DUT console 分頁:`raw` 窗格與 `send` 送出路徑沒辦法驗,要等 Serial / SSH
-      DUT node。目前只驗過 `activity` 窗格與錯誤顯示(對著 BTM node,它沒有 `send`)。
+- [ ] UI 的 DUT console 分頁對 Serial node(COM9 PetaLinux)在桌面上實際點一次:`raw` 窗格、
+      Enter 送 `sendln`。node 端經 eCAL 已驗過,UI 那一段還沒。
 - [ ] UI 被 `taskkill /F` 或工作管理員硬砍時會留下孤兒 node 佔住 COM。
       正常關閉已處理(反向順序,Log 先收到 `stop`)。若要根治,Windows 上得用 Job Object。
 - [ ] `launch/burn_in_station.yaml` 目前只開了 `log` 與 `btm_4208sd` 兩行,
@@ -34,15 +46,14 @@
 
 ## UI 面板 — 待補
 
-- [ ] 「測試計畫」與「Log」分頁按下去只會收到 `ERR`,要等 `Main-Control` 與 `Log` node。
-      面板與命令字串已驗過,缺的是對面。
-- [ ] `Main-Control` 的進度 topic 名稱還沒定案,UI 目前只顯示 service 的回覆。
+- [ ] 「測試計畫」分頁在桌面上實際按一次 Run / Abort(Main-Control 經 eCAL 已驗過 run / status,
+      abort 只在單元測試驗過)。
 - [ ] 實際字體與版面只在離屏渲染下看過(offscreen 平台沒有字型,字會變方框),
       要在桌面上跑 `uv run ui` 確認一次。
 
 ## Log — 待補
 
-- [ ] `console.log` 要等 Serial / SSH DUT node 才會有內容。
+- [ ] `console.log` 對 `Serial/<port>/raw` 實際錄一次(topic 已驗 300 行不掉)。
 - [ ] 長時間 run 的 `uv run visualization` 花多久沒量過。
 - [ ] 報告的 `bands`(區段底色)與 `limits`(水平參考線)目前恆空。
       模板支援,但還沒有東西去填 —— 要標示 power-on 期間之類的再說。
@@ -51,5 +62,6 @@
 
 ## 還沒實作的 node
 
-- [ ] **Serial / SSH DUT** + `src/teststation/duts/` 的 DUT profile
-- [ ] **Main-Control** — 測試計畫 runner 與 `teststation.control` client API
+- [ ] **SSH DUT** + `src/teststation/duts/` 的 DUT profile(Serial 已有通用 node,profile 的 `parse()` 尚未接上)
+- [ ] Main-Control 被硬砍(UI 被 `taskkill /F`)時,正在跑的計畫子行程會留下來繼續跑。
+      正常關閉已處理(先 abort 等收尾)。根治同樣要 Job Object。

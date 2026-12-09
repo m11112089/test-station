@@ -11,6 +11,8 @@ PySide6,或是再寫一份一模一樣的 ServiceClient 程式碼。
 from __future__ import annotations
 
 import json
+import re
+import threading
 import time
 import statistics
 from collections.abc import Sequence
@@ -26,6 +28,21 @@ SETTLE = 1.0
 """eCAL 註冊資訊要一點時間才會傳開;列表類命令先等這麼久再問。"""
 
 CALL_TIMEOUT_MS = 5000
+
+WAITING_METHODS = frozenset({"wait", "waitln"})
+"""第一個參數是「最多等幾秒」的命令(Serial node)。呼叫逾時要跟著延長,
+不然 `wait 60 login:` 在第 5 秒就被 client 放棄,node 卻還在等。"""
+
+
+def call_timeout_ms(line: str) -> int:
+    """這一行命令的呼叫逾時:平常 5 s;`wait <秒> ...` 再加上那麼多秒。"""
+    words = line.split()
+    if len(words) >= 2 and words[0] in WAITING_METHODS:
+        try:
+            return CALL_TIMEOUT_MS + int(max(float(words[1]), 0) * 1000)
+        except ValueError:
+            pass
+    return CALL_TIMEOUT_MS
 TEXT = ecal.DataTypeInformation(name="text", encoding="utf-8")
 JSON = ecal.DataTypeInformation(name="json", encoding="utf-8")
 
@@ -89,7 +106,7 @@ def call(service: str, line: str, *, connect_timeout: float = 3.0) -> str:
         )
 
     ok, response = instances[0].call_with_response(
-        CMD_METHOD, line.encode("utf-8"), CALL_TIMEOUT_MS
+        CMD_METHOD, line.encode("utf-8"), call_timeout_ms(line)
     )
     if not ok:
         raise ServiceUnavailable(f"call to '{service}' failed: {response.error_msg}")
@@ -162,3 +179,90 @@ def wait_for_subscriber(publisher: ecal.Publisher, timeout: float = 3.0) -> bool
 
 def encode(message: dict) -> bytes:
     return json.dumps(message, ensure_ascii=False).encode("utf-8")
+
+
+# ------------------------------------------------------------- DUT console
+
+Pattern = str | re.Pattern
+
+
+@dataclass
+class Match:
+    index: int
+    """符合的是第幾個 pattern(1 起算,跟 TTL 的 result 一樣)。"""
+    line: str
+    """符合的那一行。"""
+    lines: list[str]
+    """從上次消耗到的位置到這一行(含)收到的所有行 —— 例如 iperf 的整段輸出。"""
+
+
+class Console:
+    """訂閱 ``<service>/raw`` 與 ``status``,給測試計畫「等某一行出現」用。
+
+    跟 Serial node 的 `wait` 命令不同的地方:可以同時等好幾個字串、可以用 regex,
+    而且拿得到中間收到的每一行(要從輸出裡解析數值時需要)。
+
+    以行為單位:比對的是 node 發佈的一行(沒換行的 prompt 停 0.3 s 後也會成為一行)。
+    收到的行先排隊,`expect` 從上次消耗到的位置往後找;要丟掉舊的先 `flush()`。
+    **在送出命令之前就要建立**,不然回應可能在訂閱配對好之前就過去了。
+    """
+
+    def __init__(self, service: str, *, subscribe: bool = True) -> None:
+        self.service = service
+        self.status = ""
+        self._lines: list[str] = []
+        self._cond = threading.Condition()
+        self._subs: list[ecal.Subscriber] = []
+        if subscribe:
+            raw = ecal.Subscriber(f"{service}/raw")
+            raw.set_receive_callback(
+                lambda _t, _d, data, *_: self.feed(data.buffer.decode("utf-8", "replace")))
+            status = ecal.Subscriber(f"{service}/status")
+            status.set_receive_callback(
+                lambda _t, _d, data, *_: setattr(self, "status",
+                                                 data.buffer.decode("utf-8", "replace")))
+            self._subs = [raw, status]
+
+    def feed(self, line: str) -> None:
+        with self._cond:
+            self._lines.append(line)
+            del self._lines[:-CONSOLE_LIMIT]
+            self._cond.notify_all()
+
+    def flush(self) -> None:
+        with self._cond:
+            self._lines.clear()
+
+    def expect(self, patterns: Sequence[Pattern], timeout: float) -> Match | None:
+        """等任一 pattern(子字串或 compiled regex)出現在某一行;逾時回 None。
+
+        符合時消耗到那一行為止;逾時不消耗(收到的行留著,方便印出來查原因)。
+        """
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while True:
+                for pos, line in enumerate(self._lines):
+                    for index, pattern in enumerate(patterns, 1):
+                        hit = pattern.search(line) if isinstance(pattern, re.Pattern) \
+                            else pattern in line
+                        if hit:
+                            taken = self._lines[:pos + 1]
+                            del self._lines[:pos + 1]
+                            return Match(index, line, taken)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._cond.wait(min(remaining, 0.5))
+
+    def pending(self) -> list[str]:
+        with self._cond:
+            return list(self._lines)
+
+    def close(self) -> None:
+        for sub in self._subs:
+            sub.remove_receive_callback()
+        self._subs = []
+
+
+CONSOLE_LIMIT = 5000
+"""Console 最多留幾行沒消耗的;開機 log 幾千行是常態,再多就丟最舊的。"""

@@ -1,0 +1,28 @@
+; PetaLinux console 範例:確認有 prompt,沒登入就登入,再印核心版本與溫度。
+; 執行:對 Serial node 下  run_script scripts/petalinux_info.ttl
+timeout = 5
+flushrecv
+send #13
+wait '# ' 'login:'
+if result=0 goto no_prompt
+if result=1 goto shell
+
+; 停在 login: 才會走到這裡。帳密依板子調整。
+sendln 'root'
+wait 'Password:' '# '
+if result=2 goto shell
+sendln 'root'
+wait '# '
+if result=0 goto no_prompt
+
+:shell
+flushrecv
+sendln 'uname -r'
+waitln 'xilinx'
+sendln 'cat /sys/class/thermal/thermal_zone0/temp'
+wait '# '
+end
+
+:no_prompt
+; 沒等到 prompt:腳本結束,script 會回報 wait timed out
+end

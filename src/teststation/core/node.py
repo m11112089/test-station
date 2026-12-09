@@ -36,6 +36,21 @@ RECONNECT_TIMEOUT = 30.0
 _JSON = ecal.DataTypeInformation(name="json", encoding="utf-8")
 _TEXT = ecal.DataTypeInformation(name="text", encoding="utf-8")
 
+ACK_TIMEOUT_MS = 50
+"""``raw`` / ``activity`` 的 publisher 等訂閱者收下才送下一筆,最多等這麼久。
+
+eCAL 6 預設的 SHM 只有一格、不等 ack:連續送的時候訂閱者來不及讀就被蓋掉。
+實測連送 200 筆只收到 24 筆;開 ack 之後 200/200,送完花 14 ms。
+開機 log、腳本的一串事件都是這樣一口氣來的,掉行就等於 console.log 缺字。
+量測 topic 一個 channel 一個 topic、一次一筆,不需要。
+"""
+
+
+def _lossless() -> ecal.PublisherConfiguration:
+    config = ecal.get_publisher_configuration()
+    config.layer.shm.acknowledge_timeout_ms = ACK_TIMEOUT_MS
+    return config
+
 
 class DeviceError(Exception):
     """裝置讀寫失敗(USB 被拔、port 消失等),觸發重連狀態機。"""
@@ -54,6 +69,13 @@ class Node(ABC):
     需要探索站上有什麼的 node(例如 Log 要訂閱所有資料 topic)必須改成 ``init.ALL``。
     """
 
+    has_raw: bool = False
+    """DUT 類的 node:一啟動就建好 ``raw`` publisher,不等第一行收到才建。
+
+    訂閱端(UI、Log、測試計畫的 ``client.Console``)要先跟 publisher 配對才收得到;
+    lazy 建立的話,第一批行(例如上電後的開機 log)會在配對完成前就送掉。
+    """
+
     def __init__(self, port: str | None = None) -> None:
         if not self.device:
             raise ValueError("subclass must set `device`")
@@ -66,6 +88,7 @@ class Node(ABC):
         self._pubs: dict[str, ecal.Publisher] = {}
         self._status_pub: ecal.Publisher | None = None
         self._activity_pub: ecal.Publisher | None = None
+        self._raw_pub: ecal.Publisher | None = None
         self._server: ecal.ServiceServer | None = None
 
         self._status = "reconnecting"
@@ -146,6 +169,14 @@ class Node(ABC):
         self._publisher(channel).send(measurement(value, unit, name, when))
         self.activity("PUB", f"{self.prefix}/{channel} {value} {unit}", when)
 
+    def publish_raw(self, text: str) -> None:
+        """發佈裝置的一行原始輸出到 ``<device>/<port>/raw``(README 2.2)。純文字,不是 JSON。"""
+        with self._lock:
+            if self._raw_pub is None:
+                self._raw_pub = ecal.Publisher(f"{self.prefix}/raw", _TEXT, _lossless())
+            pub = self._raw_pub
+        pub.send(text.encode("utf-8"))
+
     def activity(self, kind: str, text: str, when: datetime | None = None) -> None:
         """記一筆事件到 activity topic(供 UI 的 DUT console 下半部顯示)。"""
         if self._activity_pub is None:
@@ -176,7 +207,11 @@ class Node(ABC):
         if command is None:
             known = " ".join(sorted(self._commands))
             return f"ERR unknown method '{method}'; known: {known}"
-        args = split_args(command, args)
+        if command.variadic and command.args and len(args) >= len(command.args):
+            # 最後一個參數是「整行剩下的文字」,原樣保留中間的空白(`sendln echo  a` 兩格空白)。
+            args = line.split(None, len(command.args))[1:]
+        else:
+            args = split_args(command, args)
         problem = check_args(command, args)
         if problem:
             return f"ERR {problem}"
@@ -207,7 +242,9 @@ class Node(ABC):
         """啟動 node,阻塞到 Ctrl+C 或 stop()。"""
         ecal.initialize(self.prefix.replace("/", "_"), self.components)
         self._status_pub = ecal.Publisher(f"{self.prefix}/status", _TEXT)
-        self._activity_pub = ecal.Publisher(f"{self.prefix}/activity", _JSON)
+        self._activity_pub = ecal.Publisher(f"{self.prefix}/activity", _JSON, _lossless())
+        if self.has_raw:
+            self._raw_pub = ecal.Publisher(f"{self.prefix}/raw", _TEXT, _lossless())
         self._server = ecal.ServiceServer(self.prefix)
         self._server.set_method_callback(
             ecal.ServiceMethodInformation(
